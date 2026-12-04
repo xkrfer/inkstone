@@ -39,7 +39,29 @@ export function errorResponse(c: Context, err: unknown): Response {
       err.status,
     )
   }
-  console.error('[inkstone] Unhandled error:', err)
+  console.error('[inkstone] Unhandled error:', JSON.stringify({
+    method: c.req.method,
+    path: c.req.path,
+    rayId: c.req.header('CF-Ray'),
+    error: serializeError(err),
+  }))
 
   return c.json({ error: { code: 'internal', message: "Internal server error" } }, 500)
+}
+
+function serializeError(error: unknown, seen = new Set<unknown>(), depth = 0): unknown {
+  if (depth >= 5) return '[Cause depth limit]'
+  if (error === null || typeof error !== 'object') {
+    return { message: String(error) }
+  }
+  if (seen.has(error)) return '[Circular cause]'
+  seen.add(error)
+
+  const value = error as { name?: unknown; message?: unknown; stack?: unknown; cause?: unknown }
+  return {
+    name: typeof value.name === 'string' ? value.name : 'UnknownError',
+    message: typeof value.message === 'string' ? value.message : 'Non-Error object thrown',
+    stack: typeof value.stack === 'string' ? value.stack : undefined,
+    cause: value.cause === undefined ? undefined : serializeError(value.cause, seen, depth + 1),
+  }
 }
