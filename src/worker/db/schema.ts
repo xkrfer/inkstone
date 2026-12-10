@@ -745,18 +745,15 @@ const REQUIRED_INDEXES = [
 ] as const
 
 
-const initializationCache = new WeakMap<D1Database, Promise<DatabaseState>>()
+const initializationCache = new WeakMap<D1Database, DatabaseState>()
 
-export function initializeDatabase(env: Env): Promise<DatabaseState> {
+export async function initializeDatabase(env: Env): Promise<DatabaseState> {
   const existing = initializationCache.get(env.DB)
   if (existing) return existing
 
-  const pending = createSchema(env.DB).catch((error) => {
-    initializationCache.delete(env.DB)
-    throw error
-  })
-  initializationCache.set(env.DB, pending)
-  return pending
+  const state = await createSchema(env.DB)
+  initializationCache.set(env.DB, state)
+  return state
 }
 
 async function createSchema(db: D1Database): Promise<DatabaseState> {
@@ -840,7 +837,18 @@ async function applyMigrations(db: D1Database): Promise<void> {
       db.prepare(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)`)
         .bind(migration.version, Date.now()),
     )
-    await db.batch(statements)
+    try {
+      await db.batch(statements)
+    } catch (error) {
+      if (!migration.skipIfColumnExists) throw error
+      const { table, column } = migration.skipIfColumnExists
+      const { results: columns } = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()
+      if (!columns.some((entry) => entry.name === column)) throw error
+      await db
+        .prepare(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)`)
+        .bind(migration.version, Date.now())
+        .run()
+    }
   }
 }
 
