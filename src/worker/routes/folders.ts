@@ -9,6 +9,7 @@ import { FTS_QUEUE_CONFLICT_SQL } from '../db/writes'
 import { ApiError } from '../lib/errors'
 import { isValidId, newId } from '../lib/id'
 import { broadcastCursor } from '../lib/notify'
+import { assertFolderUnlocked, assertPinConfigured } from '../lib/pin'
 import { JSON_BODY_LIMITS, readJson } from '../lib/request'
 import { requireAuth } from '../middleware/auth'
 import { aiDeleteNeededSql } from '../mcp/ai-search'
@@ -17,7 +18,7 @@ export const foldersRoutes = new Hono<AppBindings>()
 
 foldersRoutes.use('*', requireAuth)
 
-const FOLDER_SELECT = `f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at`
+const FOLDER_SELECT = `f.id, f.parent_id, f.name, f.icon, f.color, f.is_locked, f.position, f.created_at, f.updated_at`
 
 foldersRoutes.get('/', async (c) => {
   const { results } = await c.env.DB.prepare(
@@ -125,14 +126,25 @@ foldersRoutes.patch('/:id', async (c) => {
     beforeId?: string | null
     icon?: string | null
     color?: string | null
+    isLocked?: boolean
   }>(c, JSON_BODY_LIMITS.small)
 
   const existing = await c.env.DB.prepare(
-    `SELECT id, parent_id, updated_at FROM folders WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
+    `SELECT id, parent_id, is_locked, updated_at FROM folders WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
   )
     .bind(id, userId)
-    .first<{ id: string; parent_id: string | null; updated_at: number }>()
+    .first<{ id: string; parent_id: string | null; is_locked: number; updated_at: number }>()
   if (!existing) throw ApiError.notFound('Folder not found')
+
+  if (body.isLocked !== undefined && typeof body.isLocked !== 'boolean') {
+    throw ApiError.badRequest('isLocked must be a boolean')
+  }
+  if (body.isLocked === true) {
+    await assertPinConfigured(c.env.DB, userId)
+  }
+  if (existing.is_locked === 1 || body.isLocked === false) {
+    await assertFolderUnlocked(c.env.DB, userId, c.get('sessionId'), id)
+  }
 
   const sets: string[] = []
   const binds: unknown[] = []
@@ -170,6 +182,10 @@ foldersRoutes.patch('/:id', async (c) => {
     }
     binds.push(organizerColorOrNull(body.color))
     sets.push(`color = ?${binds.length}`)
+  }
+  if (typeof body.isLocked === 'boolean' && Number(body.isLocked) !== existing.is_locked) {
+    binds.push(body.isLocked ? 1 : 0)
+    sets.push(`is_locked = ?${binds.length}`)
   }
   const graph = await loadFolderGraph(c.env.DB, userId)
   let parentId = existing.parent_id
@@ -268,6 +284,7 @@ foldersRoutes.delete('/:id', async (c) => {
     .bind(id, userId)
     .first<{ id: string; parent_id: string | null; position: number; updated_at: number }>()
   if (!row) throw ApiError.notFound('Folder not found')
+  await assertFolderUnlocked(c.env.DB, userId, c.get('sessionId'), id)
 
   if (strategy === 'move-up') {
     const promotionOrder = await folderPromotionOrder(c.env.DB, userId, row)

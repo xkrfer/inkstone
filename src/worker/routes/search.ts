@@ -10,6 +10,7 @@ import { ApiError } from '../lib/errors'
 import { isValidId } from '../lib/id'
 import { acquireLease } from '../lib/lease'
 import { scheduleFtsDrain } from '../lib/notify'
+import { isNoteEffectivelyLocked, loadFolderLockMap } from '../lib/pin'
 import { clampInt } from '../lib/request'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { requireAuth } from '../middleware/auth'
@@ -180,10 +181,16 @@ searchRoutes.get('/search', requireAuth, async (c) => {
   const { ftsEnabled } = c.get('database')
   scheduleFtsDrain(c, 50)
   const result = await searchUserNotes(c.env.DB, userId, raw, limit, ftsEnabled, false)
+  const folderLockMap = await loadFolderLockMap(c.env.DB, userId)
+  const sanitizedResults = result.results.map((hit) =>
+    isNoteEffectivelyLocked(hit.note, folderLockMap)
+      ? { ...hit, note: { ...hit.note, excerpt: '' }, snippet: '' }
+      : hit,
+  )
   const q = result.query
 
   const body: SearchResponse = {
-    results: result.results,
+    results: sanitizedResults,
     mode: result.mode,
     took: Date.now() - started,
     query: {

@@ -4,6 +4,7 @@ import { ApiError, errorResponse } from './lib/errors'
 import { loadSession, requireClientHeader } from './middleware/auth'
 import { passkeyRoutes } from './routes/passkeys'
 import { authRoutes } from './routes/auth'
+import { pinRoutes } from './routes/pin'
 import { totpRoutes } from './routes/totp'
 import { notesRoutes } from './routes/notes'
 import { foldersRoutes } from './routes/folders'
@@ -87,6 +88,7 @@ export function createApp() {
 
   app.route('/api/auth/passkeys', passkeyRoutes)
   app.route('/api/auth/totp', totpRoutes)
+  app.route('/api/auth/pin', pinRoutes)
   app.route('/api/auth', authRoutes)
   app.route('/api/notes', notesRoutes)
   app.route('/api/folders', foldersRoutes)

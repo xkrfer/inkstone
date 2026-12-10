@@ -11,8 +11,8 @@ import { groupExplorerNotes } from './ExplorerNote';
 import { MobileLibraryFilters } from '../shell/MobileLibraryFilters';
 import { NoteList } from '../list/NoteList';
 
-const folder: Folder = { id: 'folder', name: 'Project', parentId: null, icon: null, color: null, position: 0, createdAt: 1, updatedAt: 1 };
-const note: NoteSummary = { id: 'note', title: 'Nested note', excerpt: '', folderId: folder.id, tags: [], isPinned: false, isStarred: false, isArchived: false, wordCount: 0, charCount: 0, rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
+const folder: Folder = { id: 'folder', name: 'Project', parentId: null, icon: null, color: null, isLocked: false, position: 0, createdAt: 1, updatedAt: 1 };
+const note: NoteSummary = { id: 'note', title: 'Nested note', excerpt: '', folderId: folder.id, tags: [], isPinned: false, isStarred: false, isArchived: false, isLocked: false, wordCount: 0, charCount: 0, rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
 const originalUi = useUi.getState();
 const originalNotes = useNotes.getState();
 let root: Root;

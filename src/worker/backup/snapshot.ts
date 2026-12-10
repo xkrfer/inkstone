@@ -76,7 +76,7 @@ const ATTACHMENT_REFERENCE_RE =
 
 export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot> {
   const folderResult = await env.DB.prepare(
-    `SELECT f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at
+    `SELECT f.id, f.parent_id, f.name, f.icon, f.color, f.is_locked, f.position, f.created_at, f.updated_at
        FROM folders f WHERE f.user_id = ?1 ORDER BY f.position ASC, f.id ASC`,
   ).bind(userId).all<FolderRow>()
   const folders = folderResult.results.map(toFolder)
@@ -309,7 +309,7 @@ async function readBackupFile(file: BackupFile): Promise<Uint8Array> {
 export async function buildJsonExport(env: Env, userId: string): Promise<Uint8Array> {
   const [folderRows, tagRows, userRows] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at
+      `SELECT f.id, f.parent_id, f.name, f.icon, f.color, f.is_locked, f.position, f.created_at, f.updated_at
          FROM folders f WHERE f.user_id = ?1 AND f.deleted_at IS NULL ORDER BY f.position ASC`,
     ).bind(userId),
     env.DB.prepare(`SELECT t.id, t.name, t.color, t.created_at FROM tags t WHERE t.user_id = ?1`).bind(userId),

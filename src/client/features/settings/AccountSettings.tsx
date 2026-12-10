@@ -11,6 +11,7 @@ import { useSession } from '../../store/session'
 import { useUi } from '../../store/ui'
 import { AvatarPicker } from './AvatarPicker'
 import { PasskeySettings } from './PasskeySettings'
+import { PinSettings } from './PinSettings'
 import { TotpSettings } from './TotpSettings'
 
 export function AccountSettings() {
@@ -27,6 +28,7 @@ export function AccountSettings() {
         </h3>
         <div className="space-y-2">
           <PasswordSection />
+          <PinSettings />
           <TotpSettings />
           <PasskeySettings key={user.id} />
         </div>

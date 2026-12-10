@@ -1,6 +1,6 @@
 import { APP_SHORTCUTS, NOTE_LIST_SHORTCUTS } from '../../lib/shortcuts';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowDownWideNarrow, CheckSquare2, Columns2, Copy, FileCode, FileDown, FileText, FolderInput, Link2, MoreHorizontal, Pin, PinOff, PanelLeft, Plus, RotateCcw, Search, Star, StarOff, Trash2, X, } from 'lucide-react';
+import { Archive, ArrowDownWideNarrow, CheckSquare2, Columns2, Copy, FileCode, FileDown, FileText, FolderInput, Link2, Lock, LockOpen, MoreHorizontal, Pin, PinOff, PanelLeft, Plus, RotateCcw, Search, Star, StarOff, Trash2, X, } from 'lucide-react';
 import type { NoteSummary, SearchHit, SortKey, ViewKind } from '@shared/types';
 import { cn } from '../../lib/cn';
 import { groupLabel } from '../../lib/time';
@@ -13,7 +13,10 @@ import { exportNoteAsHtml, exportNoteAsMarkdown, exportNoteAsPdf } from '../../l
 import { IconButton, Logo } from '../../components/primitives';
 import { Menu, Tooltip, confirm, useContextMenu, type MenuItem } from '../../components/overlay';
 import { Empty, NoteListSkeleton } from '../../components/feedback';
+import { PinUnlockPrompt } from '../../components/PinUnlockPrompt';
 import { useUi } from '../../store/ui';
+import { isFolderCurrentlyLocked, isNoteCurrentlyLocked, isNoteEffectivelyLocked, usePin } from '../../store/pin';
+import { useSession } from '../../store/session';
 import { createContextualNote, useNotes, useVisibleNotes } from '../../store/notes';
 import { folderPathLabel } from '../../lib/folders';
 import { FolderPicker } from '../folders/FolderPicker';
@@ -57,6 +60,10 @@ export function NoteList() {
     const loading = useNotes((s) => s.loading);
     const hydrated = useNotes((s) => s.hydrated);
     const openNote = useNotes((s) => s.openNote);
+    const unlockedFolders = usePin((s) => s.unlockedFolders);
+    const activeFolderLocked = view === 'folder' && folderId
+        ? isFolderCurrentlyLocked(folders, folderId, unlockedFolders)
+        : false;
     const { emptyTrash, emptyingTrash } = useEmptyTrash();
     const [filter, setFilter] = useState('');
     const deferredFilter = useDeferredValue(filter);
@@ -306,6 +313,13 @@ export function NoteList() {
         {view === 'trash' && notes.length > 0 && (<button type="button" disabled={emptyingTrash} aria-busy={emptyingTrash} onClick={() => void emptyTrash()} className="mt-2 w-full rounded-[var(--r-md)] border border-[var(--border-subtle)] py-1.5 text-[11.5px] text-[var(--text-tertiary)] transition-colors hover:border-[var(--danger)] hover:text-[var(--danger)] disabled:pointer-events-none disabled:opacity-50">{t("notes.empty_trash")}{notes.length}{t("notes.notes_93aeb9")}</button>)}
       </header>
 
+      {activeFolderLocked && folderId ? (
+        <PinUnlockPrompt
+          targetType="folder"
+          targetId={folderId}
+          title={title}
+        />
+      ) : (
       <div key={`${view}:${folderId ?? ''}:${tag ?? ''}`} ref={listRef} data-note-list role="listbox" aria-label={title} aria-multiselectable="true" aria-activedescendant={activeNoteId && renderedIds.has(activeNoteId) ? `note-option-${activeNoteId}` : undefined} tabIndex={0} onKeyDown={onKeyDown} className="anim-view-content min-h-0 flex-1 overflow-y-auto px-2 pb-4 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]">
         {!hydrated && loading ? (<NoteListSkeleton />) : filtered.length === 0 ? (<ListEmpty view={view} filtering={Boolean(filter)}/>) : (groups.map((group) => (<div key={group.key} role="group" aria-label={group.label ?? title}>
               {group.label && (<div className="px-2 pt-3 pb-1 text-[10.5px] font-semibold tracking-[0.06em] text-[var(--text-quaternary)]">
@@ -317,6 +331,7 @@ export function NoteList() {
             </div>)))}
         {renderLimit < filtered.length && <div ref={loadMoreRef} aria-hidden="true" className="h-px"/>}
       </div>
+      )}
 
       <BulkBar />
 
@@ -417,6 +432,34 @@ const NoteRow = memo(function NoteRow({ note, highlight, density, tagColors, pos
             toast({ title: t('preview.could_not_copy'), tone: 'danger' });
         }
     };
+    const hasPin = useSession((s) => s.user?.hasPin ?? false);
+    const unlockedNotes = usePin((s) => s.unlockedNotes);
+    const unlockedFolders = usePin((s) => s.unlockedFolders);
+    const relock = usePin((s) => s.relock);
+    const openPanel = useUi((s) => s.openPanel);
+    const effectivelyLocked = isNoteEffectivelyLocked(note, folders);
+    const currentlyLocked = isNoteCurrentlyLocked(note, folders, unlockedNotes, unlockedFolders);
+    const toggleNoteLock = () => {
+        if (!note.isLocked) {
+            if (!hasPin) {
+                toast({
+                    title: t('pin.set_pin_first_title'),
+                    description: t('pin.set_pin_first_description'),
+                    tone: 'warning',
+                });
+                openPanel('settings');
+                return;
+            }
+            void patchNote(note.id, { isLocked: true });
+            return;
+        }
+        if (currentlyLocked) {
+            void openNote(note.id);
+            toast({ title: t('pin.unlock_before_decrypt'), tone: 'warning' });
+            return;
+        }
+        void patchNote(note.id, { isLocked: false });
+    };
     const noteActions: MenuItem[] = inTrash
         ? [
             { id: 'restore', label: t("common.restore"), icon: <RotateCcw size={13}/>, separatorBefore: true, onSelect: () => void restoreNote(note.id) },
@@ -467,6 +510,21 @@ const NoteRow = memo(function NoteRow({ note, highlight, density, tagColors, pos
                 icon: <Archive size={13}/>,
                 onSelect: () => void patchNote(note.id, { isArchived: !note.isArchived }),
             },
+            {
+                id: 'lock',
+                label: note.isLocked ? t('pin.remove_lock') : t('pin.lock_item'),
+                icon: note.isLocked ? <LockOpen size={13}/> : <Lock size={13}/>,
+                onSelect: toggleNoteLock,
+            },
+            ...(effectivelyLocked && !currentlyLocked ? [{
+                id: 'relock',
+                label: t('pin.relock_now'),
+                icon: <Lock size={13}/>,
+                onSelect: () => {
+                    useNotes.getState().evictLockedContents([note.id]);
+                    void relock('note', note.id);
+                },
+            } satisfies MenuItem] : []),
             {
                 id: 'move',
                 label: t("notes.move_to_folder"),
@@ -535,9 +593,14 @@ const NoteRow = memo(function NoteRow({ note, highlight, density, tagColors, pos
                     </mark>) : (<span key={i}>{part.text}</span>))}
               </h3>
               {note.isStarred && <Star size={10} className="anim-mark-enter shrink-0 fill-current text-[var(--warning)]"/>}
+              {effectivelyLocked && (
+                <span className="shrink-0 text-[var(--text-tertiary)]" aria-label={currentlyLocked ? t('pin.locked_label') : t('pin.unlocked_label')}>
+                  {currentlyLocked ? <Lock size={11}/> : <LockOpen size={11}/>}
+                </span>
+              )}
             </div>
 
-            {density === 'comfortable' && note.excerpt && (<p className="truncate-2 mt-1 text-[11.5px] leading-[1.5] text-[var(--text-tertiary)]">
+            {density === 'comfortable' && !currentlyLocked && note.excerpt && (<p className="truncate-2 mt-1 text-[11.5px] leading-[1.5] text-[var(--text-tertiary)]">
                 {note.excerpt}
               </p>)}
 

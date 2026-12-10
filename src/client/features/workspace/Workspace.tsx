@@ -1,7 +1,7 @@
 import { APP_SHORTCUTS } from '../../lib/shortcuts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EditorView } from '@codemirror/view';
-import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
+import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, Hash, History, Link as LinkIcon, ListTree, Lock, LockOpen, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { api } from '../../lib/api';
 import { readingMinutes } from '@shared/markdown-utils';
@@ -14,6 +14,7 @@ import { Button, IconButton } from '../../components/primitives';
 import { Drawer, Menu, Tooltip, type MenuItem } from '../../components/overlay';
 import { Segmented } from '../../components/form';
 import { EditorSkeleton, Empty } from '../../components/feedback';
+import { PinUnlockPrompt } from '../../components/PinUnlockPrompt';
 import { DeferredCodeEditor } from '../../editor/CodeEditor';
 import { insertFiles } from '../../editor/paste';
 import { optimizeImageFile } from '../../lib/image';
@@ -26,6 +27,7 @@ import { BacklinksPanel } from './BacklinksPanel';
 import { SaveIndicator } from '../shell/SaveIndicator';
 import type { Heading } from '../../lib/markdown/renderer';
 import { useUi, type WorkspacePane } from '../../store/ui';
+import { isNoteCurrentlyLocked, isNoteEffectivelyLocked, usePin } from '../../store/pin';
 import { useSession } from '../../store/session';
 import { createContextualNote, useActiveNote, useNotes } from '../../store/notes';
 import { folderPathLabel, openFolderView } from '../../lib/folders';
@@ -45,6 +47,10 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const loadError = useNotes((s) => note ? s.noteLoadErrors[note.id] : undefined);
     const settings = useSession((s) => s.settings);
     const userId = useSession((s) => s.user?.id);
+    const hasPin = useSession((s) => s.user?.hasPin ?? false);
+    const unlockedNotes = usePin((s) => s.unlockedNotes);
+    const unlockedFolders = usePin((s) => s.unlockedFolders);
+    const relock = usePin((s) => s.relock);
     const updateSettings = useSession((s) => s.updateSettings);
     const editContent = useNotes((s) => s.editContent);
     const editTitle = useNotes((s) => s.editTitle);
@@ -264,6 +270,24 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     }, [note?.id, paneActive, view, showEditor, isMobile]);
     if (!note)
         return <NoNoteSelected onCreate={() => void createContextualNote()}/>;
+    const noteEffectivelyLocked = isNoteEffectivelyLocked(note, folders);
+    const noteCurrentlyLocked = isNoteCurrentlyLocked(note, folders, unlockedNotes, unlockedFolders);
+    if (noteCurrentlyLocked) {
+        return (<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-editor)]">
+        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
+          {isMobile && onMobileBack && <IconButton label={t("workspace.back_to_notes")} size="sm" onClick={onMobileBack}><ArrowLeft size={16}/></IconButton>}
+          <Lock size={14} className="shrink-0 text-[var(--text-tertiary)]"/>
+          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{note.title || t("common.untitled_note")}</span>
+          {grouped && pane === 'secondary' && <IconButton label={t("workspace.close_right_note")} size="sm" onClick={closeSecondaryNote}><X size={15}/></IconButton>}
+        </header>
+        <PinUnlockPrompt
+          targetType="note"
+          targetId={note.id}
+          title={note.title || t("common.untitled_note")}
+          onUnlocked={() => void useNotes.getState().openNote(note.id, pane === 'active' ? undefined : { pane, activate: paneActive })}
+        />
+      </div>);
+    }
     if (!loaded) {
         return (<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-editor)]" aria-busy={!loadError}>
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
@@ -308,11 +332,43 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         { id: 'html', label: t("workspace.export_html"), icon: <FileCode size={13}/>, onSelect: () => void exportNote('html') },
         { id: 'pdf', label: t("workspace.export_pdf"), icon: <FileDown size={13}/>, onSelect: () => void exportNote('pdf') },
     ];
+    const toggleNoteLock = () => {
+        if (!note.isLocked) {
+            if (!hasPin) {
+                toast({
+                    title: t('pin.set_pin_first_title'),
+                    description: t('pin.set_pin_first_description'),
+                    tone: 'warning',
+                });
+                openPanel('settings');
+                return;
+            }
+            void patchNote(note.id, { isLocked: true });
+            return;
+        }
+        void patchNote(note.id, { isLocked: false });
+    };
+    const relockNote = () => {
+        useNotes.getState().evictLockedContents([note.id]);
+        void relock('note', note.id);
+    };
     const mobileItems: MenuItem[] = [
         ...(isMobile ? [
             { id: 'star', label: note.isStarred ? t("common.remove_from_favorites") : t("navigation.favorites"), checked: note.isStarred, onSelect: () => void patchNote(note.id, { isStarred: !note.isStarred }) },
             { id: 'backlinks', label: t("common.backlinks"), checked: backlinksOpen, onSelect: toggleBacklinks },
         ] : []),
+        {
+            id: 'lock',
+            label: note.isLocked ? t('pin.remove_lock') : t('pin.lock_item'),
+            icon: note.isLocked ? <LockOpen size={13}/> : <Lock size={13}/>,
+            onSelect: toggleNoteLock,
+        },
+        ...(noteEffectivelyLocked ? [{
+            id: 'relock',
+            label: t('pin.relock_now'),
+            icon: <Lock size={13}/>,
+            onSelect: relockNote,
+        }] : []),
         {
             id: 'versions',
             label: t("common.version_history"),
@@ -402,6 +458,13 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             }}
           />
           {note.isStarred && <Star size={11} className="shrink-0 fill-current text-[var(--warning)]"/>}
+          {noteEffectivelyLocked && (
+            <Tooltip label={t('pin.relock_now')}>
+              <IconButton label={t('pin.relock_now')} size="sm" onClick={relockNote}>
+                <LockOpen size={13}/>
+              </IconButton>
+            </Tooltip>
+          )}
           {!grouped && (<span className="hidden shrink-0 text-[11px] text-[var(--text-quaternary)] md:inline">
               {updatedTime}
             </span>)}

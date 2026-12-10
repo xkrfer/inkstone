@@ -27,7 +27,7 @@ import { ApiError } from '../lib/api'
 
 const note: Note = {
   id: '01m1r8923zajxnw9y0dhs6sy8j', title: 'Example', excerpt: 'old', content: 'old',
-  folderId: null, tags: [], isPinned: false, isStarred: false, isArchived: false,
+  folderId: null, tags: [], isPinned: false, isStarred: false, isArchived: false, isLocked: false,
   wordCount: 1, charCount: 3, rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null,
 }
 function sync(remote: Note): SyncResponse {

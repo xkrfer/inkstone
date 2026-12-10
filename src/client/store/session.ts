@@ -21,6 +21,7 @@ interface SessionState {
   refresh: () => Promise<void>
   refreshSettings: () => Promise<void>
   updateProfile: (patch: { name?: string; avatarUrl?: string }) => Promise<PublicUser>
+  setHasPin: (hasPin: boolean) => void
   updateRegistration: (enabled: boolean, password: string) => Promise<void>
   logout: () => Promise<void>
   updateSettings: (patch: DeepPartial<UserSettings>, options?: { silent?: boolean }) => void
@@ -188,6 +189,13 @@ export const useSession = create<SessionState>((set, get) => ({
     }
   },
 
+  setHasPin(hasPin) {
+    const current = get().user
+    if (!current || current.hasPin === hasPin) return
+    set({ user: { ...current, hasPin } })
+    cacheCurrentSession(get())
+  },
+
   async updateRegistration(enabled, password) {
     const before = get().site
     const sequence = ++registrationMutationSequence
@@ -256,6 +264,8 @@ export const useSession = create<SessionState>((set, get) => ({
       resetSettingsPersistence(null)
       await pendingSessionCache.catch(() => {})
       await localDb.clear()
+      const { usePin } = await import('./pin')
+      usePin.getState().reset()
       set({ status: 'anonymous', user: null, settings: DEFAULT_SETTINGS })
       location.reload()
     })()

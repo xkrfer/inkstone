@@ -1,5 +1,13 @@
 import { Hono } from 'hono'
-import { APP_VERSION, LIMITS, mergeSettingsPatch } from '@shared/constants'
+import {
+  APP_VERSION,
+  isValidPin,
+  LIMITS,
+  mergeSettingsPatch,
+  PIN_COOLDOWN_MS,
+  PIN_MAX_ATTEMPTS,
+  PIN_UNLOCK_TTL_MS,
+} from '@shared/constants'
 import { duplicateNoteTitle, utf8ByteLength } from '@shared/text-utils'
 import { organizerColorOrNull } from '@shared/organizer-colors'
 import {
@@ -190,6 +198,7 @@ export function createDemoBackend(): DemoBackend {
       isPinned: false,
       isStarred: body.isStarred === true,
       isArchived: false,
+      isLocked: false,
       wordCount: 0,
       charCount: 0,
       rev: 1,
@@ -310,6 +319,7 @@ export function createDemoBackend(): DemoBackend {
         isPinned: typeof body.isPinned === 'boolean' ? body.isPinned : note.isPinned,
         isStarred: typeof body.isStarred === 'boolean' ? body.isStarred : note.isStarred,
         isArchived: typeof body.isArchived === 'boolean' ? body.isArchived : note.isArchived,
+        isLocked: typeof body.isLocked === 'boolean' ? body.isLocked : note.isLocked,
         rev: note.rev + 1,
         updatedAt: Date.now(),
       },
@@ -329,6 +339,104 @@ export function createDemoBackend(): DemoBackend {
     return c.json(removed)
   })
 
+  app.get('/api/auth/pin', (c) => {
+    const now = Date.now()
+    const activeLock = state.pinLockedUntil !== null && state.pinLockedUntil > now
+    return c.json({
+      hasPin: Boolean(state.pin),
+      lockedUntil: activeLock ? state.pinLockedUntil : null,
+      failedAttempts: activeLock ? state.pinFailedAttempts : state.pinLockedUntil ? 0 : state.pinFailedAttempts,
+      maxAttempts: PIN_MAX_ATTEMPTS,
+      cooldownMs: PIN_COOLDOWN_MS,
+    })
+  })
+  app.post('/api/auth/pin', async (c) => {
+    const body = await jsonBody(c.req.raw)
+    if (body.currentPassword !== state.password) return apiError(403, 'wrong_password', 'Current password is incorrect')
+    if (!isValidPin(body.pin)) return apiError(400, 'invalid_pin', 'PIN must be 4-12 digits')
+    state.pin = body.pin
+    state.pinFailedAttempts = 0
+    state.pinLockedUntil = null
+    state.user = { ...state.user, hasPin: true }
+    return c.json({
+      hasPin: true,
+      lockedUntil: null,
+      failedAttempts: 0,
+      maxAttempts: PIN_MAX_ATTEMPTS,
+      cooldownMs: PIN_COOLDOWN_MS,
+    })
+  })
+  app.delete('/api/auth/pin', async (c) => {
+    const body = await jsonBody(c.req.raw)
+    if (body.currentPassword !== state.password) return apiError(403, 'wrong_password', 'Current password is incorrect')
+    state.pin = null
+    state.pinFailedAttempts = 0
+    state.pinLockedUntil = null
+    state.unlockedNotes.clear()
+    state.unlockedFolders.clear()
+    state.user = { ...state.user, hasPin: false }
+    return c.json({
+      hasPin: false,
+      lockedUntil: null,
+      failedAttempts: 0,
+      maxAttempts: PIN_MAX_ATTEMPTS,
+      cooldownMs: PIN_COOLDOWN_MS,
+    })
+  })
+  app.post('/api/auth/pin/verify', async (c) => {
+    const body = await jsonBody(c.req.raw)
+    if (!state.pin) return apiError(403, 'pin_not_set', 'Set a PIN in Account Settings first')
+    const now = Date.now()
+    if (state.pinLockedUntil && state.pinLockedUntil > now) {
+      return apiError(429, 'pin_locked', 'Too many failed PIN attempts. Try again later', {
+        lockedUntil: state.pinLockedUntil,
+        retryAfterSec: Math.max(1, Math.ceil((state.pinLockedUntil - now) / 1000)),
+        failedAttempts: state.pinFailedAttempts,
+        remainingAttempts: 0,
+        maxAttempts: PIN_MAX_ATTEMPTS,
+      })
+    }
+    if (body.pin !== state.pin) {
+      const prev = state.pinLockedUntil && state.pinLockedUntil <= now ? 0 : state.pinFailedAttempts
+      state.pinFailedAttempts = prev + 1
+      if (state.pinFailedAttempts >= PIN_MAX_ATTEMPTS) {
+        state.pinLockedUntil = now + PIN_COOLDOWN_MS
+        return apiError(429, 'pin_locked', 'Too many failed PIN attempts. Try again in 1 hour', {
+          lockedUntil: state.pinLockedUntil,
+          retryAfterSec: Math.ceil(PIN_COOLDOWN_MS / 1000),
+          failedAttempts: state.pinFailedAttempts,
+          remainingAttempts: 0,
+          maxAttempts: PIN_MAX_ATTEMPTS,
+        })
+      }
+      return apiError(401, 'invalid_pin', 'Incorrect PIN', {
+        failedAttempts: state.pinFailedAttempts,
+        remainingAttempts: Math.max(0, PIN_MAX_ATTEMPTS - state.pinFailedAttempts),
+        maxAttempts: PIN_MAX_ATTEMPTS,
+      })
+    }
+    state.pinFailedAttempts = 0
+    state.pinLockedUntil = null
+    const expiresAt = now + PIN_UNLOCK_TTL_MS
+    if (body.targetType === 'note' && typeof body.targetId === 'string') {
+      state.unlockedNotes.set(body.targetId, expiresAt)
+    } else if (body.targetType === 'folder' && typeof body.targetId === 'string') {
+      state.unlockedFolders.set(body.targetId, expiresAt)
+    }
+    return c.json({ unlocked: true, expiresAt })
+  })
+  app.post('/api/auth/pin/lock', async (c) => {
+    const body = await jsonBody(c.req.raw).catch(() => ({} as Record<string, unknown>))
+    if (body.targetType === 'note' && typeof body.targetId === 'string') {
+      state.unlockedNotes.delete(body.targetId)
+    } else if (body.targetType === 'folder' && typeof body.targetId === 'string') {
+      state.unlockedFolders.delete(body.targetId)
+    } else {
+      state.unlockedNotes.clear()
+      state.unlockedFolders.clear()
+    }
+    return c.json({ ok: true })
+  })
   app.get('/api/folders', (c) => c.json({ folders: listFolders(state) }))
   app.post('/api/folders', async (c) => {
     const body = await jsonBody(c.req.raw)
@@ -363,6 +471,7 @@ export function createDemoBackend(): DemoBackend {
       name,
       icon: typeof body.icon === 'string' ? body.icon : null,
       color: organizerColorOrNull(body.color),
+      isLocked: false,
       position: (siblings.at(-1)?.position ?? 0) + 1000,
       createdAt: now,
       updatedAt: now,
@@ -406,6 +515,7 @@ export function createDemoBackend(): DemoBackend {
       parentId,
       icon: body.icon === null || typeof body.icon === 'string' ? body.icon : current.icon,
       color: 'color' in body ? organizerColorOrNull(body.color) : current.color,
+      isLocked: typeof body.isLocked === 'boolean' ? body.isLocked : current.isLocked,
       updatedAt: Date.now(),
     }
     const shouldPlace = 'beforeId' in body || parentId !== current.parentId
@@ -1463,6 +1573,7 @@ async function importBundle(
       name: typeof raw.name === 'string' ? raw.name : 'Imported folder',
       icon: typeof raw.icon === 'string' ? raw.icon : null,
       color: organizerColorOrNull(raw.color),
+      isLocked: false,
       position: Number.isFinite(raw.position) ? raw.position : state.folders.size + 1,
       createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
       updatedAt: Date.now(),
@@ -1510,6 +1621,7 @@ function createImportedNote(
     isPinned: false,
     isStarred: false,
     isArchived: false,
+    isLocked: false,
     wordCount: 0,
     charCount: 0,
     rev: 1,

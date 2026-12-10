@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react';
-import { Archive, Columns2, FileText, FolderInput, MoreHorizontal, Star, Trash2 } from 'lucide-react';
+import { Archive, Columns2, FileText, FolderInput, Lock, LockOpen, MoreHorizontal, Star, Trash2 } from 'lucide-react';
 import type { Folder, NoteSummary } from '@shared/types';
 import { cn } from '../../lib/cn';
 import { t } from '../../lib/i18n';
 import { IconButton } from '../../components/primitives';
 import { Menu, useContextMenu, type MenuItem } from '../../components/overlay';
 import { useNotes } from '../../store/notes';
+import { isNoteCurrentlyLocked, isNoteEffectivelyLocked, usePin } from '../../store/pin';
+import { useSession } from '../../store/session';
 import { useUi } from '../../store/ui';
 import { FolderPicker } from '../folders/FolderPicker';
 
@@ -31,17 +33,56 @@ export function ExplorerNote({ note, depth, canOpenToSide }: { note: NoteSummary
     const patchNote = useNotes((s) => s.patchNote);
     const deleteNote = useNotes((s) => s.deleteNote);
     const folders = useNotes((s) => s.folders);
+    const hasPin = useSession((s) => s.user?.hasPin ?? false);
+    const unlockedNotes = usePin((s) => s.unlockedNotes);
+    const unlockedFolders = usePin((s) => s.unlockedFolders);
+    const relock = usePin((s) => s.relock);
+    const toast = useUi((s) => s.toast);
+    const openPanel = useUi((s) => s.openPanel);
     const anchor = useRef<HTMLDivElement>(null);
     const contextMenu = useContextMenu();
     const [menuOpen, setMenuOpen] = useState(false);
     const [moving, setMoving] = useState(false);
+    const effectivelyLocked = isNoteEffectivelyLocked(note, folders);
+    const currentlyLocked = isNoteCurrentlyLocked(note, folders, unlockedNotes, unlockedFolders);
     const open = (side = false) => {
         useUi.getState().openExplorer(folders.some((folder) => folder.id === note.folderId) ? note.folderId : null);
         void openNote(note.id, side ? { pane: 'secondary' } : undefined);
     };
+    const toggleLock = () => {
+        if (!note.isLocked) {
+            if (!hasPin) {
+                toast({
+                    title: t('pin.set_pin_first_title'),
+                    description: t('pin.set_pin_first_description'),
+                    tone: 'warning',
+                });
+                openPanel('settings');
+                return;
+            }
+            void patchNote(note.id, { isLocked: true });
+            return;
+        }
+        if (currentlyLocked) {
+            open();
+            toast({ title: t('pin.unlock_before_decrypt'), tone: 'warning' });
+            return;
+        }
+        void patchNote(note.id, { isLocked: false });
+    };
     const items: MenuItem[] = [
         ...(canOpenToSide ? [{ id: 'side', label: t('notes.open_to_side'), icon: <Columns2 size={13}/>, onSelect: () => open(true) }] : []),
         { id: 'star', label: note.isStarred ? t('common.remove_from_favorites') : t('navigation.favorites'), icon: <Star size={13}/>, onSelect: () => void patchNote(note.id, { isStarred: !note.isStarred }) },
+        { id: 'lock', label: note.isLocked ? t('pin.remove_lock') : t('pin.lock_item'), icon: note.isLocked ? <LockOpen size={13}/> : <Lock size={13}/>, onSelect: toggleLock },
+        ...(effectivelyLocked && !currentlyLocked ? [{
+            id: 'relock',
+            label: t('pin.relock_now'),
+            icon: <Lock size={13}/>,
+            onSelect: () => {
+                useNotes.getState().evictLockedContents([note.id]);
+                void relock('note', note.id);
+            },
+        }] : []),
         { id: 'move', label: t('notes.move_to_folder'), icon: <FolderInput size={13}/>, onSelect: () => setMoving(true) },
         { id: 'archive', label: t('navigation.archive'), icon: <Archive size={13}/>, onSelect: () => void patchNote(note.id, { isArchived: true }) },
         { id: 'delete', label: t('common.move_to_trash'), icon: <Trash2 size={13}/>, separatorBefore: true, tone: 'danger', onSelect: () => void deleteNote(note.id) },
@@ -56,6 +97,11 @@ export function ExplorerNote({ note, depth, canOpenToSide }: { note: NoteSummary
             <button type="button" data-tree-note-open data-navigation-item aria-current={active ? 'page' : undefined} title={note.title || t('common.untitled_note')} onClick={() => open()} className="h-full min-w-0 flex-1 truncate pl-1 text-left text-[12.5px]">
                 {note.title || t('common.untitled_note')}
             </button>
+            {effectivelyLocked && (
+                <span className="shrink-0 text-[var(--text-tertiary)]" aria-label={currentlyLocked ? t('pin.locked_label') : t('pin.unlocked_label')}>
+                    {currentlyLocked ? <Lock size={11}/> : <LockOpen size={11}/>}
+                </span>
+            )}
             <IconButton label={t('common.more_actions')} size="sm" onClick={() => { contextMenu.close(); setMenuOpen(true); }} className="shrink-0 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"><MoreHorizontal size={13}/></IconButton>
         </div>
         <Menu anchor={anchor} open={menuOpen} onClose={() => setMenuOpen(false)} items={items}/>

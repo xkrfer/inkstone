@@ -1,6 +1,6 @@
 import { APP_SHORTCUTS } from '../../lib/shortcuts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowDown, ArrowUp, ChevronRight, Clock, CornerUpLeft, FilePlus2, FileText, FolderClosed, FolderInput, FolderOpen, FolderPlus, Hash, Inbox, LogOut, Moon, MoreHorizontal, Palette, PanelLeft, PanelLeftClose, Pencil, Plus, Settings, Star, Sun, Trash2, Waypoints, } from 'lucide-react';
+import { Archive, ArrowDown, ArrowUp, ChevronRight, Clock, CornerUpLeft, FilePlus2, FileText, FolderClosed, FolderInput, FolderOpen, FolderPlus, Hash, Inbox, Lock, LockOpen, LogOut, Moon, MoreHorizontal, Palette, PanelLeft, PanelLeftClose, Pencil, Plus, Settings, Star, Sun, Trash2, Waypoints, } from 'lucide-react';
 import { LIMITS } from '@shared/constants';
 import type { NoteSummary, Tag, ViewKind } from '@shared/types';
 import { compareTagNames } from '@shared/markdown-utils';
@@ -9,6 +9,7 @@ import { Avatar, IconButton, Logo, SectionLabel } from '../../components/primiti
 import { Menu, Tooltip, confirm, useContextMenu, type MenuItem } from '../../components/overlay';
 import { switchThemeWithTransition, useUi } from '../../store/ui';
 import { useSession } from '../../store/session';
+import { isFolderCurrentlyLocked, isFolderEffectivelyLocked, usePin } from '../../store/pin';
 import { useUpdate } from '../../store/update';
 import { createContextualNote, useFolderTree, useNavigationCounts, useNotes, type FolderNode } from '../../store/notes';
 import { folderDescendantIds, folderPath, folderPathLabel, openFolderView } from '../../lib/folders';
@@ -423,7 +424,14 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
     const patchFolder = useNotes((s) => s.patchFolder);
     const deleteFolder = useNotes((s) => s.deleteFolder);
     const patchNote = useNotes((s) => s.patchNote);
+    const hasPin = useSession((s) => s.user?.hasPin ?? false);
+    const unlockedFolders = usePin((s) => s.unlockedFolders);
+    const relock = usePin((s) => s.relock);
+    const toast = useUi((s) => s.toast);
+    const openPanel = useUi((s) => s.openPanel);
     const directNoteCount = useNotes((s) => Object.values(s.notes ?? {}).filter((note) => note.folderId === node.id).length);
+    const effectivelyLocked = isFolderEffectivelyLocked(folders, node.id);
+    const currentlyLocked = isFolderCurrentlyLocked(folders, node.id, unlockedFolders);
     const [dropState, setDropState] = useDropState<'none' | 'before' | 'inside' | 'after'>('none');
     const menu = useContextMenu();
     const buttonRef = useRef<HTMLDivElement>(null);
@@ -431,7 +439,7 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
     const renamingRef = useRef(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const active = view === 'folder' && activeFolderId === node.id;
-    const hasChildren = node.children.length > 0 || Boolean(notesByFolder.get(node.id)?.length);
+    const hasChildren = !currentlyLocked && (node.children.length > 0 || Boolean(notesByFolder.get(node.id)?.length));
     const justCreated = createdFolderId === node.id;
     const [childrenMounted, setChildrenMounted] = useState(expanded && hasChildren);
     const [childrenVisible, setChildrenVisible] = useState(expanded && hasChildren);
@@ -506,6 +514,35 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
             return;
         void onMove(node.id, parentNode.parentId, parentSiblings[parentIndex + 1]?.id ?? null);
     };
+    const toggleFolderLock = () => {
+        if (!node.isLocked) {
+            if (!hasPin) {
+                toast({
+                    title: t('pin.set_pin_first_title'),
+                    description: t('pin.set_pin_first_description'),
+                    tone: 'warning',
+                });
+                openPanel('settings');
+                return;
+            }
+            patchFolder(node.id, { isLocked: true });
+            return;
+        }
+        if (currentlyLocked) {
+            openFolderView(folders, node.id);
+            toast({ title: t('pin.unlock_before_decrypt'), tone: 'warning' });
+            return;
+        }
+        patchFolder(node.id, { isLocked: false });
+    };
+    const relockFolder = () => {
+        const descendantIds = folderDescendantIds(folders, node.id);
+        const affectedNoteIds = Object.values(useNotes.getState().notes)
+            .filter((note) => note.folderId !== null && descendantIds.has(note.folderId))
+            .map((note) => note.id);
+        useNotes.getState().evictLockedContents(affectedNoteIds);
+        void relock('folder', node.id);
+    };
     const menuItems: MenuItem[] = [
         { id: 'rename', label: t("sidebar.rename"), onSelect: () => onStartRename(node.id) },
         { id: 'new-note', label: t("sidebar.create_new_note_here"), icon: <FilePlus2 size={13}/>, onSelect: () => {
@@ -515,6 +552,19 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
         } },
         { id: 'new-child', label: t("sidebar.new_subfolder"), icon: <FolderPlus size={13}/>, disabled: !canCreateChild, onSelect: () => onCreateChild(node.id) },
         { id: 'appearance', label: t("folders.appearance"), icon: <Palette size={13}/>, onSelect: () => onEditAppearance(node.id) },
+        {
+            id: 'lock',
+            label: node.isLocked ? t('pin.remove_lock') : t('pin.lock_item'),
+            icon: node.isLocked ? <LockOpen size={13}/> : <Lock size={13}/>,
+            separatorBefore: true,
+            onSelect: toggleFolderLock,
+        },
+        ...(effectivelyLocked && !currentlyLocked ? [{
+            id: 'relock',
+            label: t('pin.relock_now'),
+            icon: <Lock size={13}/>,
+            onSelect: relockFolder,
+        }] : []),
         { id: 'move-to', label: t("folders.move_to"), icon: <FolderInput size={13}/>, separatorBefore: true, onSelect: () => onChooseParent(node.id) },
         { id: 'move-earlier', label: t("sidebar.move_earlier"), icon: <ArrowUp size={13}/>, disabled: index === 0, onSelect: moveEarlier },
         { id: 'move-later', label: t("sidebar.move_later"), icon: <ArrowDown size={13}/>, disabled: index === siblings.length - 1, onSelect: moveLater },
@@ -596,6 +646,10 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
                 e.stopPropagation();
             }} className="min-w-0 flex-1 rounded-[var(--r-xs)] border border-[var(--accent)] bg-[var(--bg-surface)] px-1 py-px text-[12.5px] outline-none"/>) : (<Tooltip label={folderPathLabel(folders, node.id)} side="right">
             <button data-navigation-item={mobile || undefined} type="button" aria-current={active ? 'page' : undefined} onClick={() => {
+                if (currentlyLocked) {
+                    openFolderView(folders, node.id);
+                    return;
+                }
                 if (mobile) openFolderView(folders, node.id);
                 else {
                     useUi.getState().openExplorer(node.id);
@@ -607,8 +661,13 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
           </Tooltip>)}
 
         {!renaming && (<>
+            {effectivelyLocked && (
+              <span className="shrink-0 text-[var(--text-tertiary)]" aria-label={currentlyLocked ? t('pin.locked_label') : t('pin.unlocked_label')}>
+                {currentlyLocked ? <Lock size={11}/> : <LockOpen size={11}/>}
+              </span>
+            )}
             <span className="shrink-0 text-[11px] tabular text-[var(--text-quaternary)] transition-opacity md:group-hover:opacity-0">
-              {node.totalNotes > 0 ? node.totalNotes : ''}
+              {!currentlyLocked && node.totalNotes > 0 ? node.totalNotes : ''}
             </span>
             <Tooltip label={t("common.more_actions")} side="left">
               <IconButton label={t("common.more_actions")} size="sm" onClick={(e) => {

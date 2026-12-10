@@ -23,6 +23,8 @@ import type {
   NoteVersionMeta,
   PatchNoteBody,
   PasswordLoginResult,
+  PinStatus,
+  PinVerifyResult,
   PublicUser,
   PublicNote,
   SearchResponse,
@@ -326,6 +328,35 @@ export const api = {
       newPassword: string
     }) =>
       request<{ ok: true }>('/api/auth/password', { method: 'POST', body }),
+    pin: {
+      status: () => request<PinStatus>('/api/auth/pin'),
+      set: (currentPassword: string, pin: string) =>
+        request<PinStatus>('/api/auth/pin', {
+          method: 'POST',
+          body: { currentPassword, pin },
+        }).then((status) => {
+          publishBroadcast({ type: 'profile-changed', clientId: CLIENT_ID })
+          return status
+        }),
+      remove: (currentPassword: string) =>
+        request<PinStatus>('/api/auth/pin', {
+          method: 'DELETE',
+          body: { currentPassword },
+        }).then((status) => {
+          publishBroadcast({ type: 'profile-changed', clientId: CLIENT_ID })
+          return status
+        }),
+      verify: (pin: string, targetType: 'note' | 'folder', targetId: string) =>
+        request<PinVerifyResult>('/api/auth/pin/verify', {
+          method: 'POST',
+          body: { pin, targetType, targetId },
+        }),
+      lock: (targetType?: 'note' | 'folder', targetId?: string) =>
+        request<{ ok: true }>('/api/auth/pin/lock', {
+          method: 'POST',
+          body: targetType && targetId ? { targetType, targetId } : {},
+        }),
+    },
     updateProfile: (body: { name?: string; avatarUrl?: string }) =>
       request<PublicUser>('/api/auth/profile', {
         method: 'PUT',
@@ -379,6 +410,7 @@ export const api = {
       beforeId?: string | null
       icon?: string | null
       color?: string | null
+      isLocked?: boolean
     }) =>
       request<Folder>(`/api/folders/${id}`, { method: 'PATCH', body }),
     remove: (id: string, strategy: 'move-up' | 'delete' = 'move-up') =>

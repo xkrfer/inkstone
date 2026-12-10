@@ -24,6 +24,12 @@ import { fromBase64Url, fromUtf8, sha256Hex, toBase64Url, utf8 } from '../lib/en
 import { ApiError } from '../lib/errors'
 import { isValidId, newId } from '../lib/id'
 import { broadcastCursor, scheduleFtsDrain } from '../lib/notify'
+import {
+  assertNoteUnlocked,
+  assertPinConfigured,
+  isNoteEffectivelyLocked,
+  loadFolderLockMap,
+} from '../lib/pin'
 import { assertContentSize, clampInt, JSON_BODY_LIMITS, readJson } from '../lib/request'
 import { requireAuth } from '../middleware/auth'
 import { aiDeleteNeededSql, enqueueNoteIndex, noteIndexQueueStatement } from '../mcp/ai-search'
@@ -161,7 +167,11 @@ notesRoutes.get('/', async (c) => {
   const total = Number((countResult?.results?.[0] as { total?: unknown } | undefined)?.total ?? 0)
   const rows = listResult?.results as NoteRow[] | undefined ?? []
   const pageRows = rows.slice(0, limit)
-  const notes = pageRows.map(toNoteSummary)
+  const folderLockMap = await loadFolderLockMap(c.env.DB, userId)
+  const notes = pageRows.map((row) => {
+    const summary = toNoteSummary(row)
+    return isNoteEffectivelyLocked(summary, folderLockMap) ? { ...summary, excerpt: '' } : summary
+  })
   const body: ListNotesResponse = {
     notes,
     total,
@@ -250,7 +260,9 @@ notesRoutes.post('/trash/empty', async (c) => {
 
 
 notesRoutes.get('/:id', async (c) => {
-  const note = await loadNote(c.env.DB, c.get('userId'), c.req.param('id'))
+  const userId = c.get('userId')
+  const note = await loadNote(c.env.DB, userId, c.req.param('id'))
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), note)
   return c.json(note)
 })
 
@@ -380,6 +392,7 @@ notesRoutes.patch('/:id', async (c) => {
     ['isPinned', body.isPinned],
     ['isStarred', body.isStarred],
     ['isArchived', body.isArchived],
+    ['isLocked', body.isLocked],
     ['quiet', body.quiet],
     ['preserveVersion', body.preserveVersion],
   ] as const) {
@@ -387,6 +400,15 @@ notesRoutes.patch('/:id', async (c) => {
       throw ApiError.badRequest(`${key} must be a boolean`)
     }
   }
+
+  if (body.isLocked === true) {
+    await assertPinConfigured(c.env.DB, userId)
+  }
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: row.id,
+    isLocked: row.is_locked === 1,
+    folderId: row.folder_id,
+  })
 
   const now = Math.max(Date.now(), row.updated_at + 1)
   const sets: string[] = []
@@ -424,6 +446,7 @@ notesRoutes.patch('/:id', async (c) => {
   if (typeof body.isPinned === 'boolean' && Number(body.isPinned) !== row.is_pinned) push(sets, binds, 'is_pinned', body.isPinned ? 1 : 0)
   if (typeof body.isStarred === 'boolean' && Number(body.isStarred) !== row.is_starred) push(sets, binds, 'is_starred', body.isStarred ? 1 : 0)
   if (typeof body.isArchived === 'boolean' && Number(body.isArchived) !== row.is_archived) push(sets, binds, 'is_archived', body.isArchived ? 1 : 0)
+  if (typeof body.isLocked === 'boolean' && Number(body.isLocked) !== row.is_locked) push(sets, binds, 'is_locked', body.isLocked ? 1 : 0)
 
   if (!sets.length) return c.json(toNote(row))
 
@@ -573,6 +596,11 @@ notesRoutes.delete('/:id', async (c) => {
 
   const row = await loadNoteRow(c.env.DB, userId, id)
   if (row.deleted_at !== null) throw ApiError.notFound('The note does not exist or is in the trash')
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: row.id,
+    isLocked: row.is_locked === 1,
+    folderId: row.folder_id,
+  })
   const now = Math.max(Date.now(), row.updated_at + 1)
   const nextRev = row.rev + 1
   const guard = `EXISTS (SELECT 1 FROM notes
@@ -746,6 +774,11 @@ notesRoutes.post('/:id/duplicate', async (c) => {
   const userId = c.get('userId')
   const { ftsEnabled } = c.get('database')
   const source = await loadNoteRow(c.env.DB, userId, c.req.param('id'))
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: source.id,
+    isLocked: source.is_locked === 1,
+    folderId: source.folder_id,
+  })
   const body = c.req.header('Content-Type')?.includes('application/json')
     ? await readJson<{ id?: string }>(c, JSON_BODY_LIMITS.small)
     : {}
@@ -824,11 +857,19 @@ notesRoutes.post('/:id/duplicate', async (c) => {
 
 
 notesRoutes.get('/:id/versions', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
+  const row = await loadNoteRow(c.env.DB, userId, id)
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: row.id,
+    isLocked: row.is_locked === 1,
+    folderId: row.folder_id,
+  })
   const { results } = await c.env.DB.prepare(
     `SELECT id, note_id, title, length(CAST(content AS BLOB)) AS size, created_at FROM note_versions
        WHERE note_id = ?1 AND user_id = ?2 ORDER BY created_at DESC LIMIT 100`,
   )
-    .bind(c.req.param('id'), c.get('userId'))
+    .bind(id, userId)
     .all<{ id: string; note_id: string; title: string; size: number; created_at: number }>()
 
   return c.json({
@@ -843,11 +884,19 @@ notesRoutes.get('/:id/versions', async (c) => {
 })
 
 notesRoutes.get('/:id/versions/:versionId', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
+  const noteRow = await loadNoteRow(c.env.DB, userId, id)
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: noteRow.id,
+    isLocked: noteRow.is_locked === 1,
+    folderId: noteRow.folder_id,
+  })
   const row = await c.env.DB.prepare(
     `SELECT id, note_id, title, content, length(CAST(content AS BLOB)) AS size, created_at FROM note_versions
        WHERE id = ?1 AND note_id = ?2 AND user_id = ?3`,
   )
-    .bind(c.req.param('versionId'), c.req.param('id'), c.get('userId'))
+    .bind(c.req.param('versionId'), id, userId)
     .first<{
       id: string
       note_id: string
@@ -880,6 +929,11 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
   if (!version) throw ApiError.notFound('Version not found')
 
   const current = await loadNoteRow(c.env.DB, userId, id)
+  await assertNoteUnlocked(c.env.DB, userId, c.get('sessionId'), {
+    id: current.id,
+    isLocked: current.is_locked === 1,
+    folderId: current.folder_id,
+  })
   const now = Math.max(Date.now(), current.updated_at + 1)
   const { words, chars } = countText(version.content)
   const title = restoredVersionTitle(version.title)
@@ -1144,6 +1198,9 @@ function applyPatchRow(
         break
       case 'is_archived':
         next.is_archived = value as number
+        break
+      case 'is_locked':
+        next.is_locked = value as number
         break
       case 'updated_at':
         next.updated_at = value as number

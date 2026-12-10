@@ -21,9 +21,10 @@ interface UserRow {
   role: 'owner' | 'member'
   settings: string
   created_at: number
+  pin_hash?: string | null
 }
 
-export const USER_COLUMNS = `id, username, login, name, avatar_url, role, settings, created_at`
+export const USER_COLUMNS = `id, username, login, name, avatar_url, role, settings, created_at, pin_hash`
 
 const USER_COLUMNS_ALIASED = USER_COLUMNS.split(', ').map((column) => `u.${column}`).join(', ')
 
@@ -38,6 +39,7 @@ export function rowToUser(row: UserRow): Variables['user'] {
     role: row.role === 'owner' ? 'owner' : 'member',
     createdAt: row.created_at,
     settingsRaw: row.settings,
+    hasPin: Boolean(row.pin_hash),
   }
 }
 

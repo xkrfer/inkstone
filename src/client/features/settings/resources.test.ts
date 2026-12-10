@@ -7,7 +7,7 @@ afterEach(() => useSession.setState(initial))
 
 describe('settings cache account isolation', () => {
   it('clears cached data on account changes and logout', () => {
-    const user = { id: 'first', login: 'first', username: 'first', name: 'First', avatarUrl: '', role: 'owner' as const, createdAt: 0 }
+    const user = { id: 'first', login: 'first', username: 'first', name: 'First', avatarUrl: '', role: 'owner' as const, createdAt: 0, hasPin: false }
     useSession.setState({ user, status: 'authed' })
     statsResource.set({ notes: 12 })
     totpResource.set({ available: true, enabled: true, enabledAt: 1, recoveryCodesRemaining: 8 })

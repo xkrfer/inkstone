@@ -364,6 +364,10 @@ authRoutes.post('/password', async (c) => {
 })
 
 authRoutes.post('/logout', async (c) => {
+  const sessionId = c.get('sessionId')
+  if (sessionId) {
+    await c.env.DB.prepare(`DELETE FROM pin_unlocks WHERE session_id = ?1`).bind(sessionId).run().catch(() => {})
+  }
   await destroyPresentedSessions(c)
   clearSessionCookie(c)
   return c.json({ ok: true })

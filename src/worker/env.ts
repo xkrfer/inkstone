@@ -50,6 +50,7 @@ export interface Variables {
     role: 'owner' | 'member'
     createdAt: number
     settingsRaw: string
+    hasPin: boolean
   }
 }
 

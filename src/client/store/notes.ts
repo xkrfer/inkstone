@@ -8,6 +8,7 @@ import type { AppLocale, Folder, Note, NoteSummary, SortKey, SortOrder, SyncResp
 import { api, ApiError, CLIENT_ID } from '../lib/api';
 import { localDb, publishBroadcast, type BroadcastPayload, type OutboxItem } from '../lib/db';
 import { folderDescendantIds } from '../lib/folders';
+import { isNoteCurrentlyLocked, usePin } from './pin';
 import { useSession } from './session';
 import { useUi, type WorkspacePane } from './ui';
 import { getLocale, t, useLocale } from "../lib/i18n";
@@ -47,9 +48,10 @@ interface NotesState {
         isStarred?: boolean;
         open?: boolean;
     }) => Promise<string | null>;
-    patchNote: (id: string, patch: Partial<Pick<NoteSummary, 'isPinned' | 'isStarred' | 'isArchived'>> & {
+    patchNote: (id: string, patch: Partial<Pick<NoteSummary, 'isPinned' | 'isStarred' | 'isArchived' | 'isLocked'>> & {
         folderId?: string | null;
     }) => Promise<void>;
+    evictLockedContents: (ids?: string[]) => void;
     deleteNote: (id: string) => Promise<void>;
     restoreNote: (id: string) => Promise<void>;
     restoreVersion: (id: string, versionId: string, content: string, title?: string) => Promise<boolean>;
@@ -68,6 +70,7 @@ interface NotesState {
         beforeId?: string | null;
         icon?: string | null;
         color?: string | null;
+        isLocked?: boolean;
     }) => boolean;
     deleteFolder: (id: string) => boolean;
     refreshFolders: () => Promise<void>;
@@ -100,7 +103,7 @@ const openSequences: Record<WorkspacePane, number> = { primary: 0, secondary: 0 
 const latestRequestedNoteIds: Record<WorkspacePane, string | null> = { primary: null, secondary: null };
 
 const noteWriteTails = new Map<string, Promise<void>>();
-type OptimisticNotePatch = Partial<Pick<NoteSummary, 'folderId' | 'isPinned' | 'isStarred' | 'isArchived' | 'deletedAt' | 'updatedAt'>>;
+type OptimisticNotePatch = Partial<Pick<NoteSummary, 'folderId' | 'isPinned' | 'isStarred' | 'isArchived' | 'isLocked' | 'deletedAt' | 'updatedAt'>>;
 interface PendingNoteMutation {
     patch: OptimisticNotePatch;
     before: NoteSummary;
@@ -407,6 +410,11 @@ export const useNotes = create<NotesState>((set, get) => ({
         const summary = state.notes[id];
         if (!summary)
             return;
+        const pinState = usePin.getState();
+        if (isNoteCurrentlyLocked(summary, state.folders, pinState.unlockedNotes, pinState.unlockedFolders)) {
+            useUi.getState().setWorkspaceNote(targetPane, id, activate, options?.revealOnMobile);
+            return;
+        }
         if (hasOwnContent(state.contents, id)) {
             useUi.getState().setWorkspaceNote(targetPane, id, activate, options?.revealOnMobile);
             revalidateNote(id, summary.rev, set, get);
@@ -679,6 +687,7 @@ export const useNotes = create<NotesState>((set, get) => ({
             isPinned: false,
             isStarred,
             isArchived: false,
+            isLocked: false,
             wordCount: words,
             charCount: chars,
             rev: 1,
@@ -742,6 +751,10 @@ export const useNotes = create<NotesState>((set, get) => ({
                     finishNoteMutation(id, mutation);
                     advanceDirtyRevision(id, rev, saved.rev, get);
                     adoptNote(saved, set, get);
+                    if (patch.isLocked === true) {
+                        get().evictLockedContents([id]);
+                        void usePin.getState().relock('note', id);
+                    }
                     return;
                 }
                 catch (err) {
@@ -759,6 +772,25 @@ export const useNotes = create<NotesState>((set, get) => ({
                 }
             }
         });
+    },
+    evictLockedContents(ids) {
+        const targets = ids ?? Object.keys(get().contents);
+        if (!targets.length) return;
+        set((state) => {
+            const contents = { ...state.contents };
+            let changed = false;
+            for (const id of targets) {
+                if (hasOwnContent(contents, id)) {
+                    delete contents[id];
+                    changed = true;
+                }
+            }
+            return changed ? { contents } : state;
+        });
+        for (const id of targets) {
+            validatedRevisions.delete(id);
+            void localDb.dropContent(id);
+        }
     },
     async deleteNote(id) {
         commitPendingSummaryDerivation(id);
@@ -1023,6 +1055,7 @@ export const useNotes = create<NotesState>((set, get) => ({
             name,
             icon: input?.icon ?? null,
             color: input?.color ?? null,
+            isLocked: false,
             position: insertionPositionForFolders(current, id, parentId, null),
             createdAt: now,
             updatedAt: now,
@@ -1056,6 +1089,14 @@ export const useNotes = create<NotesState>((set, get) => ({
         const mutation = beginFolderMutation(id, false, (folders) => applyOptimisticFolderPatch(folders, id, normalized), set, get);
         void enqueueFolderWrite(id, () => api.folders.patch(id, normalized)).then((saved) => {
             commitFolderMutation(mutation, saved, set, get);
+            if (normalized.isLocked === true) {
+                const descendantIds = folderDescendantIds(get().folders, id);
+                const affectedNoteIds = Object.values(get().notes)
+                    .filter((note) => note.folderId !== null && descendantIds.has(note.folderId))
+                    .map((note) => note.id);
+                get().evictLockedContents(affectedNoteIds);
+                void usePin.getState().relock('folder', id);
+            }
         }).catch((err) => {
             rollbackFolderMutation(mutation, set, get);
             toastError(err, normalized.name !== undefined ? t("sidebar.rename_failed") : t("sidebar.move_failed"));
@@ -1358,7 +1399,8 @@ function stageNoteTextWrite(id: string, content: string, title: string | undefin
 }
 function normalizeNoteSummaryTags(note: NoteSummary): NoteSummary {
     const tags = sortTagNames(note.tags);
-    return equalStringArrays(note.tags, tags) ? note : { ...note, tags };
+    const isLocked = Boolean(note.isLocked);
+    return equalStringArrays(note.tags, tags) && note.isLocked === isLocked ? note : { ...note, tags, isLocked };
 }
 function enqueueNoteWrite<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const previous = noteWriteTails.get(id) ?? Promise.resolve();
@@ -1446,6 +1488,7 @@ type FolderMutationPatch = {
     beforeId?: string | null;
     icon?: string | null;
     color?: string | null;
+    isLocked?: boolean;
 };
 function applyOptimisticFolderPatch(folders: Folder[], id: string, patch: FolderMutationPatch): Folder[] {
     const current = folders.find((folder) => folder.id === id);
@@ -1458,6 +1501,7 @@ function applyOptimisticFolderPatch(folders: Folder[], id: string, patch: Folder
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
         ...(patch.color !== undefined ? { color: patch.color } : {}),
+        ...(patch.isLocked !== undefined ? { isLocked: patch.isLocked } : {}),
         ...(patch.parentId !== undefined ? { parentId } : {}),
         ...(shouldPlace ? { position: insertionPositionForFolders(folders, id, parentId, patch.beforeId ?? null) } : {}),
         updatedAt: Math.max(Date.now(), current.updatedAt + 1),
@@ -1545,7 +1589,7 @@ function availableLocalFolderName(folders: Folder[], parentId: string | null, ba
 }
 function compactOptimisticPatch(patch: OptimisticNotePatch): OptimisticNotePatch {
     const compact: OptimisticNotePatch = {};
-    for (const key of ['folderId', 'isPinned', 'isStarred', 'isArchived', 'deletedAt', 'updatedAt'] as const) {
+    for (const key of ['folderId', 'isPinned', 'isStarred', 'isArchived', 'isLocked', 'deletedAt', 'updatedAt'] as const) {
         if (patch[key] !== undefined)
             Object.assign(compact, { [key]: patch[key] });
     }
@@ -1878,6 +1922,7 @@ function noteSummaryEqual(a: NoteSummary, b: NoteSummary): boolean {
         a.isPinned === b.isPinned &&
         a.isStarred === b.isStarred &&
         a.isArchived === b.isArchived &&
+        Boolean(a.isLocked) === Boolean(b.isLocked) &&
         a.wordCount === b.wordCount &&
         a.charCount === b.charCount &&
         a.rev === b.rev &&
@@ -2525,13 +2570,16 @@ function folderEqual(a: Folder, b: Folder): boolean {
         a.name === b.name &&
         a.icon === b.icon &&
         a.color === b.color &&
+        Boolean(a.isLocked) === Boolean(b.isLocked) &&
         a.position === b.position &&
         a.createdAt === b.createdAt &&
         a.updatedAt === b.updatedAt &&
         a.noteCount === b.noteCount);
 }
 function normalizeFolder(folder: Folder): Folder {
-    return folder.color === undefined ? { ...folder, color: null } : folder;
+    const color = folder.color === undefined ? null : folder.color;
+    const isLocked = Boolean(folder.isLocked);
+    return folder.color === color && folder.isLocked === isLocked ? folder : { ...folder, color, isLocked };
 }
 function reconcileFolderUi(folders: Folder[]): void {
     const validIds = new Set(folders.map((folder) => folder.id));

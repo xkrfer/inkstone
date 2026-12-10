@@ -29,6 +29,11 @@ export interface DemoShare {
 export interface DemoState {
   authenticated: boolean
   password: string
+  pin: string | null
+  pinFailedAttempts: number
+  pinLockedUntil: number | null
+  unlockedNotes: Map<string, number>
+  unlockedFolders: Map<string, number>
   registrationOpen: boolean
   cursor: number
   user: PublicUser
@@ -78,6 +83,11 @@ export function createDemoState(): DemoState {
   return {
     authenticated: false,
     password: 'password',
+    pin: null,
+    pinFailedAttempts: 0,
+    pinLockedUntil: null,
+    unlockedNotes: new Map(),
+    unlockedFolders: new Map(),
     registrationOpen: false,
     cursor: 1,
     user: {
@@ -88,6 +98,7 @@ export function createDemoState(): DemoState {
       avatarUrl: 'dicebear:0123456789abcdef0123456789abcdef',
       role: 'owner',
       createdAt: now - 86_400_000 * 30,
+      hasPin: false,
     },
     settings: mergeSettings({ sync: { realtime: false, pollIntervalMs: 300_000 } }),
     notes: new Map(notes.map((item) => [item.id, item])),
@@ -172,6 +183,7 @@ function note(
     isPinned: flags.isPinned ?? false,
     isStarred: flags.isStarred ?? false,
     isArchived: flags.isArchived ?? false,
+    isLocked: false,
     wordCount: counted.words,
     charCount: counted.chars,
     rev: 1,

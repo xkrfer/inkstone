@@ -23,7 +23,7 @@ let mobile = false
 let restoreSession: () => void
 const note: NoteSummary = {
   id: 'render-toggle-note', title: 'Example', excerpt: '', folderId: null, tags: [],
-  isPinned: false, isStarred: false, isArchived: false, wordCount: 2, charCount: 12,
+  isPinned: false, isStarred: false, isArchived: false, isLocked: false, wordCount: 2, charCount: 12,
   rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null,
 }
 

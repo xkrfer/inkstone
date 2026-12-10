@@ -30,6 +30,7 @@ export function publicUser(user: Variables['user']): PublicUser {
     role: user.role,
     createdAt: user.createdAt,
     username: user.username,
+    hasPin: user.hasPin,
   }
 }
 

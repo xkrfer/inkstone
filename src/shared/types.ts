@@ -13,6 +13,20 @@ export interface PublicUser {
   createdAt: number
 
   username: string
+  hasPin: boolean
+}
+
+export interface PinStatus {
+  hasPin: boolean
+  lockedUntil: number | null
+  failedAttempts: number
+  maxAttempts: number
+  cooldownMs: number
+}
+
+export interface PinVerifyResult {
+  unlocked: true
+  expiresAt: number
 }
 
 export interface SiteInfo {
@@ -156,6 +170,7 @@ export interface NoteSummary {
   isPinned: boolean
   isStarred: boolean
   isArchived: boolean
+  isLocked: boolean
   wordCount: number
   charCount: number
   rev: number
@@ -175,6 +190,7 @@ export interface Folder {
   name: string
   icon: string | null
   color: string | null
+  isLocked: boolean
   position: number
   createdAt: number
   updatedAt: number
@@ -260,6 +276,7 @@ export interface CreateNoteBody {
   content?: string
   folderId?: string | null
   isStarred?: boolean
+  isLocked?: boolean
 }
 
 export interface PatchNoteBody {
@@ -270,6 +287,7 @@ export interface PatchNoteBody {
   isPinned?: boolean
   isStarred?: boolean
   isArchived?: boolean
+  isLocked?: boolean
 
   quiet?: boolean
   preserveVersion?: boolean
@@ -610,6 +628,10 @@ export type ApiErrorCode =
   | 'two_factor_not_enabled'
   | 'two_factor_setup_expired'
   | 'two_factor_unavailable'
+  | 'invalid_pin'
+  | 'pin_not_set'
+  | 'pin_locked'
+  | 'item_locked'
 
 export interface PasskeyInfo {
   id: string

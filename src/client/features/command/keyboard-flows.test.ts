@@ -12,7 +12,7 @@ import { CommandPalette } from './CommandPalette'
 
 const note: NoteSummary = {
   id: 'note-1', title: 'Alpha', excerpt: 'Text', folderId: null, tags: [],
-  isPinned: false, isStarred: false, isArchived: false, wordCount: 1, charCount: 4,
+  isPinned: false, isStarred: false, isArchived: false, isLocked: false, wordCount: 1, charCount: 4,
   rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null,
 }
 const originalNotes = useNotes.getState()

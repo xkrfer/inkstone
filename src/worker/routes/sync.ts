@@ -4,6 +4,7 @@ import type { SyncDeletion, SyncResponse } from '@shared/types'
 import type { AppBindings } from '../env'
 import { NOTE_COLUMNS, toFolder, toNoteSummary, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
 import { ApiError } from '../lib/errors'
+import { isNoteEffectivelyLocked, loadFolderLockMap } from '../lib/pin'
 import { clampInt } from '../lib/request'
 import { requireAuth } from '../middleware/auth'
 
@@ -13,7 +14,7 @@ export const CHANGE_BOUNDS_SQL = `SELECT
   (SELECT seq FROM changes WHERE user_id = ?1 ORDER BY seq ASC LIMIT 1) AS lo,
   (SELECT seq FROM changes WHERE user_id = ?1 ORDER BY seq DESC LIMIT 1) AS hi`
 
-const FOLDER_SELECT = `f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at`
+const FOLDER_SELECT = `f.id, f.parent_id, f.name, f.icon, f.color, f.is_locked, f.position, f.created_at, f.updated_at`
 
 const TAG_SELECT = `t.id, t.name, t.color, t.created_at,
   (SELECT COUNT(*) FROM note_tags nt JOIN notes n ON n.id = nt.note_id
@@ -162,6 +163,7 @@ syncRoutes.get('/', requireAuth, async (c) => {
   const gotTags = new Set(tags.map((t) => t.id))
   for (const id of tagIds) if (!gotTags.has(id)) deletions.push({ entity: 'tag', id })
 
+  const folderLockMap = await loadFolderLockMap(c.env.DB, userId)
   const body: SyncResponse = {
     cursor,
     full: false,
@@ -171,7 +173,10 @@ syncRoutes.get('/', requireAuth, async (c) => {
     settingsChanged,
     profileChanged,
     siteChanged,
-    notes: notes.map(toNoteSummary),
+    notes: notes.map((row) => {
+      const summary = toNoteSummary(row)
+      return isNoteEffectivelyLocked(summary, folderLockMap) ? { ...summary, excerpt: '' } : summary
+    }),
     folders: folders.map(toFolder),
     tags: tags.map(toTag),
     deletions,
@@ -239,6 +244,7 @@ async function fullSnapshot(
   const pageNotes = notes.results.slice(0, LIMITS.syncBatchSize)
   const hasMore = notes.results.length > LIMITS.syncBatchSize
 
+  const folderLockMap = await loadFolderLockMap(db, userId)
   return {
     cursor,
     full: true,
@@ -248,7 +254,10 @@ async function fullSnapshot(
     settingsChanged: true,
     profileChanged: true,
     siteChanged: true,
-    notes: pageNotes.map(toNoteSummary),
+    notes: pageNotes.map((row) => {
+      const summary = toNoteSummary(row)
+      return isNoteEffectivelyLocked(summary, folderLockMap) ? { ...summary, excerpt: '' } : summary
+    }),
     folders: folders.results.map(toFolder),
     tags: tags.results.map(toTag),
     deletions: [],

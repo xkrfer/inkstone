@@ -41,6 +41,10 @@ const apiCodeMessages: Record<string, MessageKey> = {
     two_factor_not_enabled: 'api.error.two_factor_not_enabled',
     two_factor_setup_expired: 'api.error.two_factor_setup_expired',
     two_factor_unavailable: 'api.error.two_factor_unavailable',
+    invalid_pin: 'api.error.invalid_pin',
+    pin_not_set: 'api.error.pin_not_set',
+    pin_locked: 'api.error.pin_locked',
+    item_locked: 'api.error.item_locked',
 };
 let englishMessageKeys = new Map<string, MessageKey>();
 let locale: AppLocale = detectInitialLocale();

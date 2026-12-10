@@ -30,6 +30,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    pin_hash TEXT,
     login TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     avatar_url TEXT NOT NULL DEFAULT '',
@@ -46,6 +47,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     name TEXT NOT NULL,
     icon TEXT,
     color TEXT,
+    is_locked INTEGER NOT NULL DEFAULT 0,
     position REAL NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -69,6 +71,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     is_pinned INTEGER NOT NULL DEFAULT 0,
     is_starred INTEGER NOT NULL DEFAULT 0,
     is_archived INTEGER NOT NULL DEFAULT 0,
+    is_locked INTEGER NOT NULL DEFAULT 0,
     position REAL NOT NULL DEFAULT 0,
     content_hash TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
@@ -348,6 +351,26 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_fts_index_queue_due
      ON fts_index_queue(user_id, created_at, note_id)`,
+
+  `CREATE TABLE IF NOT EXISTS pin_attempts (
+    user_id TEXT PRIMARY KEY,
+    fails INTEGER NOT NULL DEFAULT 0,
+    last_fail_at INTEGER NOT NULL,
+    locked_until INTEGER
+  )`,
+
+  `CREATE TABLE IF NOT EXISTS pin_unlocks (
+    session_id TEXT NOT NULL,
+    target_type TEXT NOT NULL CHECK (target_type IN ('note', 'folder')),
+    target_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, target_type, target_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_pin_unlocks_user
+     ON pin_unlocks(user_id, expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_pin_unlocks_expires
+     ON pin_unlocks(expires_at)`,
 ]
 
 interface SchemaMigration {
@@ -540,6 +563,50 @@ const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 13,
     statements: [BACKUP_ARCHIVES_TABLE, BACKUP_ARCHIVES_INDEX],
   },
+  {
+    version: 14,
+    skipIfColumnExists: { table: 'users', column: 'pin_hash' },
+    statements: [
+      `ALTER TABLE users ADD COLUMN pin_hash TEXT`,
+    ],
+  },
+  {
+    version: 15,
+    skipIfColumnExists: { table: 'folders', column: 'is_locked' },
+    statements: [
+      `ALTER TABLE folders ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 16,
+    skipIfColumnExists: { table: 'notes', column: 'is_locked' },
+    statements: [
+      `ALTER TABLE notes ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 17,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS pin_attempts (
+        user_id TEXT PRIMARY KEY,
+        fails INTEGER NOT NULL DEFAULT 0,
+        last_fail_at INTEGER NOT NULL,
+        locked_until INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS pin_unlocks (
+        session_id TEXT NOT NULL,
+        target_type TEXT NOT NULL CHECK (target_type IN ('note', 'folder')),
+        target_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, target_type, target_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pin_unlocks_user
+         ON pin_unlocks(user_id, expires_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_pin_unlocks_expires
+         ON pin_unlocks(expires_at)`,
+    ],
+  },
 ]
 
 const FTS_STATEMENT = `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -564,9 +631,9 @@ const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   webauthn_challenges: ['id', 'challenge', 'purpose', 'user_id', 'session_id', 'browser_hash', 'password_hash', 'totp_generation', 'expires_at', 'created_at', 'claimed_by'],
   app_meta: ['key', 'value'],
   schema_migrations: ['version', 'applied_at'],
-  users: ['id', 'username', 'password_hash', 'login', 'name', 'avatar_url', 'role', 'settings', 'created_at', 'last_seen_at'],
-  folders: ['id', 'user_id', 'parent_id', 'name', 'icon', 'color', 'position', 'created_at', 'updated_at', 'deleted_at'],
-  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
+  users: ['id', 'username', 'password_hash', 'pin_hash', 'login', 'name', 'avatar_url', 'role', 'settings', 'created_at', 'last_seen_at'],
+  folders: ['id', 'user_id', 'parent_id', 'name', 'icon', 'color', 'is_locked', 'position', 'created_at', 'updated_at', 'deleted_at'],
+  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'is_locked', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
   tags: ['id', 'user_id', 'name', 'color', 'is_manual', 'created_at'],
   note_tags: ['note_id', 'tag_id'],
   links: ['source_note_id', 'target_key', 'target_title', 'target_note_id', 'user_id'],
@@ -591,6 +658,8 @@ const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   ai_note_embeddings: ['user_id', 'note_id', 'model', 'vector', 'indexed_at'],
   ai_index_queue: ['user_id', 'note_id', 'kind', 'created_at'],
   fts_index_queue: ['user_id', 'note_id', 'kind', 'created_at'],
+  pin_attempts: ['user_id', 'fails', 'last_fail_at', 'locked_until'],
+  pin_unlocks: ['session_id', 'target_type', 'target_id', 'user_id', 'expires_at'],
 } as const
 
 const REQUIRED_TABLES = [
@@ -624,6 +693,8 @@ const REQUIRED_TABLES = [
   'ai_note_embeddings',
   'ai_index_queue',
   'fts_index_queue',
+  'pin_attempts',
+  'pin_unlocks',
 ] as const
 
 const REQUIRED_INDEXES = [
@@ -669,6 +740,8 @@ const REQUIRED_INDEXES = [
   'idx_ai_embeddings_indexed',
   'idx_ai_index_queue_due',
   'idx_fts_index_queue_due',
+  'idx_pin_unlocks_user',
+  'idx_pin_unlocks_expires',
 ] as const
 
 

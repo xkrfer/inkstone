@@ -8,7 +8,7 @@ import { localDb } from '../lib/db'
 vi.mock('../lib/passkeys', () => ({ authenticatePasskey: vi.fn() }))
 vi.mock('../lib/db', () => ({ localDb: { saveSession: vi.fn(), clearSession: vi.fn() } }))
 const info = (id: string): SessionInfo => ({
-  user: { id, username: id, login: id, name: id, avatarUrl: '', role: 'member', createdAt: 1 },
+  user: { id, username: id, login: id, name: id, avatarUrl: '', role: 'member', createdAt: 1, hasPin: false },
   site: { passkeyEnabled: true, name: 'Inkstone', initialized: true, registrationOpen: false, r2Enabled: true, kvEnabled: false, attachmentStorage: 'r2', realtimeEnabled: false, version: 'test' },
   settings: DEFAULT_SETTINGS,
 })
