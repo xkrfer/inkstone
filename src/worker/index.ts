@@ -41,7 +41,9 @@ export default {
     return provider.fetch(oauthRequest, env, ctx)
   },
 
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const scheduledAt = new Date(event.scheduledTime)
+    const purgeOAuth = scheduledAt.getUTCMinutes() === 0 && scheduledAt.getUTCHours() % 6 === 0
     ctx.waitUntil((async () => {
       await initializeDatabase(env)
       await Promise.all([
@@ -50,7 +52,7 @@ export default {
         purgeExpiredMcpOperations(env.DB),
         purgeExpiredOperationalData(env.DB),
         purgeRevokedMcpApiKeys(env.DB),
-        providerForScheduled(env).purgeExpiredData(env, { batchSize: 100 }),
+        purgeOAuth ? providerForScheduled(env).purgeExpiredData(env, { batchSize: 100 }) : undefined,
         drainAiIndexQueue(env, 300),
         drainAllFtsQueues(env.DB),
       ])
